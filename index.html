@@ -115,7 +115,7 @@
           </div>
           <div>
             <label for="geminiModel">Gemini モデル</label>
-            <input id="geminiModel" type="text" value="gemini-2.5-flash" />
+            <input id="geminiModel" type="text" value="gemini-3.5-flash-lite" />
           </div>
         </div>
         <div class="grid-2">
@@ -146,6 +146,7 @@
 
   <script>
     const STORAGE_KEY = "aac_local_config_v1";
+    const DEFAULT_MODEL = "gemini-3.5-flash-lite";
     const els = {
       listenBtn: document.getElementById("listenBtn"),
       stopAudioBtn: document.getElementById("stopAudioBtn"),
@@ -178,7 +179,7 @@
         if (!raw) return;
         const cfg = JSON.parse(raw);
         els.geminiKey.value = cfg.geminiKey || "";
-        els.geminiModel.value = cfg.geminiModel || "gemini-2.5-flash";
+        els.geminiModel.value = cfg.geminiModel || DEFAULT_MODEL;
         els.elevenKey.value = cfg.elevenKey || "";
         els.voiceId.value = cfg.voiceId || "";
         els.tone.value = cfg.tone || "丁寧で短い日本語";
@@ -188,7 +189,7 @@
     function saveConfig() {
       const cfg = {
         geminiKey: els.geminiKey.value.trim(),
-        geminiModel: els.geminiModel.value.trim() || "gemini-2.5-flash",
+        geminiModel: els.geminiModel.value.trim() || DEFAULT_MODEL,
         elevenKey: els.elevenKey.value.trim(),
         voiceId: els.voiceId.value.trim(),
         tone: els.tone.value,
@@ -200,6 +201,7 @@
     function clearConfig() {
       localStorage.removeItem(STORAGE_KEY);
       els.geminiKey.value = "";
+      els.geminiModel.value = DEFAULT_MODEL;
       els.elevenKey.value = "";
       els.voiceId.value = "";
       setStatus("保存済みキーを削除しました");
@@ -273,7 +275,7 @@
     async function generateReplies() {
       const text = els.heardText.value.trim();
       const apiKey = els.geminiKey.value.trim();
-      const model = els.geminiModel.value.trim() || "gemini-2.5-flash";
+      const model = els.geminiModel.value.trim() || DEFAULT_MODEL;
       if (!text) return setStatus("相手の発言を入力してください");
       if (!apiKey) return setStatus("設定からGemini APIキーを入力してください");
 
