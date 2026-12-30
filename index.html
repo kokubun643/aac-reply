@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AAC 返答アシスタント（個人用）</title>
+  <style>
+    :root {
+      --bg: #111318;
+      --panel: #1b1f27;
+      --text: #f3f5f8;
+      --muted: #9aa3b2;
+      --accent: #3b82f6;
+      --danger: #ef4444;
+      --ok: #10b981;
+      --border: #2e3542;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+    }
+    .wrap { max-width: 760px; margin: 0 auto; display: grid; gap: 14px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    button {
+      border: none;
+      border-radius: 12px;
+      padding: 14px 18px;
+      font-size: 16px;
+      font-weight: 700;
+      color: #fff;
+      background: var(--accent);
+      cursor: pointer;
+    }
+    button.secondary { background: #334155; }
+    button.danger { background: var(--danger); }
+    button.listening { background: var(--ok); color: #062118; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    textarea, input, select {
+      width: 100%;
+      background: #0e1116;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 15px;
+    }
+    .candidates { display: grid; gap: 10px; }
+    .candidate-btn {
+      text-align: left;
+      background: #243044;
+      border: 1px solid #3b4d6b;
+      padding: 16px;
+      font-size: 17px;
+      line-height: 1.4;
+    }
+    .status { font-size: 14px; color: var(--muted); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 600px) { .grid-2 { grid-template-columns: 1fr; } }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="row" style="justify-content: space-between;">
+        <div class="row">
+          <button id="listenBtn" type="button">聞く（開始）</button>
+          <button id="stopAudioBtn" class="danger" type="button">再生停止</button>
+          <button id="regenBtn" class="secondary" type="button">別の案を3つ</button>
+        </div>
+        <span id="statusText" class="status">待機中</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <label for="heardText">相手の発言（認識結果・手修正可）</label>
+      <textarea id="heardText" rows="2" placeholder="ここに相手の発言が入ります"></textarea>
+      <div class="row" style="margin-top: 10px;">
+        <button id="generateBtn" type="button">返答候補を作る</button>
+        <button class="secondary quick" data-say="了解しました。" type="button">了解</button>
+        <button class="secondary quick" data-say="少し待ってください。" type="button">少し待って</button>
+        <button class="secondary quick" data-say="もう一度お願いします。" type="button">聞き返し</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <label>返答候補（タップでElevenLabs再生）</label>
+      <div id="candidates" class="candidates">
+        <div class="status">まだ候補はありません</div>
+      </div>
+    </div>
+
+    <details class="card">
+      <summary style="cursor:pointer; font-weight:700;">設定（この端末のブラウザ内のみに保存）</summary>
+      <div style="margin-top: 12px; display: grid; gap: 10px;">
+        <div class="grid-2">
+          <div>
+            <label for="geminiKey">Gemini APIキー</label>
+            <input id="geminiKey" type="password" placeholder="AIza..." />
+          </div>
+          <div>
+            <label for="geminiModel">Gemini モデル</label>
+            <input id="geminiModel" type="text" value="gemini-2.5-flash" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label for="elevenKey">ElevenLabs APIキー</label>
+            <input id="elevenKey" type="password" placeholder="sk_..." />
+          </div>
+          <div>
+            <label for="voiceId">ElevenLabs Voice ID</label>
+            <input id="voiceId" type="text" placeholder="自分の声のID" />
+          </div>
+        </div>
+        <div>
+          <label for="tone">返答スタイル</label>
+          <select id="tone">
+            <option value="丁寧で短い日本語">丁寧で短い日本語</option>
+            <option value="自然で簡潔な日本語">自然で簡潔な日本語</option>
+            <option value="確認・聞き返し多めの丁寧語">確認・聞き返し多めの丁寧語</option>
+          </select>
+        </div>
+        <div class="row">
+          <button id="saveSettingsBtn" type="button">設定を保存</button>
+          <button id="clearSettingsBtn" class="secondary" type="button">キーを削除</button>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "aac_local_config_v1";
+    const els = {
+      listenBtn: document.getElementById("listenBtn"),
+      stopAudioBtn: document.getElementById("stopAudioBtn"),
+      regenBtn: document.getElementById("regenBtn"),
+      generateBtn: document.getElementById("generateBtn"),
+      saveSettingsBtn: document.getElementById("saveSettingsBtn"),
+      clearSettingsBtn: document.getElementById("clearSettingsBtn"),
+      heardText: document.getElementById("heardText"),
+      candidates: document.getElementById("candidates"),
+      statusText: document.getElementById("statusText"),
+      geminiKey: document.getElementById("geminiKey"),
+      geminiModel: document.getElementById("geminiModel"),
+      elevenKey: document.getElementById("elevenKey"),
+      voiceId: document.getElementById("voiceId"),
+      tone: document.getElementById("tone"),
+    };
+
+    let currentAudio = null;
+    let isLockedByPlayback = false;
+    let recognition = null;
+    let isListening = false;
+
+    function setStatus(msg) {
+      els.statusText.textContent = msg;
+    }
+
+    function loadConfig() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const cfg = JSON.parse(raw);
+        els.geminiKey.value = cfg.geminiKey || "";
+        els.geminiModel.value = cfg.geminiModel || "gemini-2.5-flash";
+        els.elevenKey.value = cfg.elevenKey || "";
+        els.voiceId.value = cfg.voiceId || "";
+        els.tone.value = cfg.tone || "丁寧で短い日本語";
+      } catch (_) {}
+    }
+
+    function saveConfig() {
+      const cfg = {
+        geminiKey: els.geminiKey.value.trim(),
+        geminiModel: els.geminiModel.value.trim() || "gemini-2.5-flash",
+        elevenKey: els.elevenKey.value.trim(),
+        voiceId: els.voiceId.value.trim(),
+        tone: els.tone.value,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+      setStatus("設定を保存しました");
+    }
+
+    function clearConfig() {
+      localStorage.removeItem(STORAGE_KEY);
+      els.geminiKey.value = "";
+      els.elevenKey.value = "";
+      els.voiceId.value = "";
+      setStatus("保存済みキーを削除しました");
+    }
+
+    function stopAudio() {
+      if (currentAudio) {
+        currentAudio.pause();
+        currentAudio.currentTime = 0;
+        currentAudio = null;
+      }
+      isLockedByPlayback = false;
+      els.listenBtn.disabled = false;
+      setStatus("停止しました");
+    }
+
+    function stopRecognition() {
+      isListening = false;
+      els.listenBtn.classList.remove("listening");
+      els.listenBtn.textContent = "聞く（開始）";
+      if (recognition) {
+        try { recognition.stop(); } catch (_) {}
+      }
+    }
+
+    function toggleRecognition() {
+      if (isLockedByPlayback) return;
+      if (isListening) {
+        stopRecognition();
+        setStatus("聞き取り停止");
+        return;
+      }
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        setStatus("このブラウザは音声認識非対応です（手入力可）");
+        return;
+      }
+      recognition = new SR();
+      recognition.lang = "ja-JP";
+      recognition.interimResults = true;
+      recognition.continuous = false;
+
+      recognition.onstart = () => {
+        isListening = true;
+        els.listenBtn.classList.add("listening");
+        els.listenBtn.textContent = "聞く（停止）";
+        setStatus("相手の声を聞いています…");
+      };
+      recognition.onresult = (event) => {
+        let text = "";
+        for (let i = 0; i < event.results.length; i++) {
+          text += event.results[i][0].transcript;
+        }
+        els.heardText.value = text;
+      };
+      recognition.onerror = (e) => {
+        setStatus("認識エラー: " + e.error);
+        stopRecognition();
+      };
+      recognition.onend = () => {
+        stopRecognition();
+        if (els.heardText.value.trim()) {
+          generateReplies();
+        } else {
+          setStatus("待機中");
+        }
+      };
+      recognition.start();
+    }
+
+    async function generateReplies() {
+      const text = els.heardText.value.trim();
+      const apiKey = els.geminiKey.value.trim();
+      const model = els.geminiModel.value.trim() || "gemini-2.5-flash";
+      if (!text) return setStatus("相手の発言を入力してください");
+      if (!apiKey) return setStatus("設定からGemini APIキーを入力してください");
+
+      setStatus("返答候補を生成中…");
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const prompt = [
+        `あなたはAAC利用者の返答作成補助です。スタイル: ${els.tone.value}。`,
+        "相手の発言に対して、そのまま読み上げて返せる短い返答候補を3つ作ってください。",
+        "必ずJSON配列のみで返してください（例: [\"案1\",\"案2\",\"案3\"]）。各要素は35文字以内。",
+        `相手の発言: ${text}`
+      ].join("\n");
+
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: "application/json" }
+          })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
+        const list = JSON.parse(raw);
+        renderCandidates(Array.isArray(list) ? list.slice(0, 3) : []);
+        setStatus("候補を選択して再生してください");
+      } catch (err) {
+        setStatus("Gemini生成エラー: " + err.message);
+      }
+    }
+
+    function renderCandidates(items) {
+      els.candidates.innerHTML = "";
+      if (!items.length) {
+        els.candidates.innerHTML = '<div class="status">候補を取得できませんでした</div>';
+        return;
+      }
+      items.forEach((line) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "candidate-btn";
+        btn.textContent = line;
+        btn.addEventListener("click", () => speakWithElevenLabs(line));
+        els.candidates.appendChild(btn);
+      });
+    }
+
+    async function speakWithElevenLabs(text) {
+      const apiKey = els.elevenKey.value.trim();
+      const voiceId = els.voiceId.value.trim();
+      if (!apiKey || !voiceId) {
+        return setStatus("設定からElevenLabs APIキーとVoice IDを入力してください");
+      }
+      stopRecognition();
+      stopAudio();
+
+      isLockedByPlayback = true;
+      els.listenBtn.disabled = true;
+      setStatus("音声生成中…");
+
+      try {
+        const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`, {
+          method: "POST",
+          headers: {
+            "xi-api-key": apiKey,
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg"
+          },
+          body: JSON.stringify({
+            text,
+            model_id: "eleven_multilingual_v2"
+          })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const audioUrl = URL.createObjectURL(blob);
+        currentAudio = new Audio(audioUrl);
+        setStatus("再生中（回り込み防止のためマイク停止）");
+        currentAudio.onended = () => {
+          URL.revokeObjectURL(audioUrl);
+          stopAudio();
+        };
+        await currentAudio.play();
+      } catch (err) {
+        stopAudio();
+        setStatus("ElevenLabs再生エラー: " + err.message);
+      }
+    }
+
+    els.listenBtn.addEventListener("click", toggleRecognition);
+    els.stopAudioBtn.addEventListener("click", stopAudio);
+    els.generateBtn.addEventListener("click", generateReplies);
+    els.regenBtn.addEventListener("click", generateReplies);
+    els.saveSettingsBtn.addEventListener("click", saveConfig);
+    els.clearSettingsBtn.addEventListener("click", clearConfig);
+    document.querySelectorAll(".quick").forEach((btn) => {
+      btn.addEventListener("click", () => speakWithElevenLabs(btn.dataset.say));
+    });
+
+    loadConfig();
+  </script>
+</body>
+</html>
