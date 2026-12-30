@@ -63,7 +63,12 @@
       font-size: 17px;
       line-height: 1.4;
     }
-    .status { font-size: 14px; color: var(--muted); }
+    .status {
+      font-size: 14px;
+      color: var(--muted);
+      max-width: 100%;
+      word-break: break-word;
+    }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     @media (max-width: 600px) { .grid-2 { grid-template-columns: 1fr; } }
     label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
@@ -290,7 +295,15 @@
             generationConfig: { responseMimeType: "application/json" }
           })
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          const errBody = await res.text();
+          let detail = errBody;
+          try {
+            const errJson = JSON.parse(errBody);
+            detail = errJson.error?.message || errBody;
+          } catch (_) {}
+          throw new Error(`HTTP ${res.status}: ${detail}`);
+        }
         const data = await res.json();
         const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
         const list = JSON.parse(raw);
