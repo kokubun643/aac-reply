@@ -358,7 +358,15 @@
             model_id: "eleven_multilingual_v2"
           })
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          const errBody = await res.text();
+          let detail = errBody;
+          try {
+            const errJson = JSON.parse(errBody);
+            detail = errJson.detail?.message || errJson.message || errBody;
+          } catch (_) {}
+          throw new Error(`HTTP ${res.status}: ${detail}`);
+        }
         const blob = await res.blob();
         const audioUrl = URL.createObjectURL(blob);
         currentAudio = new Audio(audioUrl);
