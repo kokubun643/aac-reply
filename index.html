@@ -91,7 +91,7 @@
       <label for="heardText">相手の発言（認識結果・手修正可）</label>
       <textarea id="heardText" rows="2" placeholder="ここに相手の発言が入ります"></textarea>
       <div class="row" style="margin-top: 10px;">
-        <button id="generateBtn" type="button">返答候補を作る</button>
+        <button id="generateBtn" type="button">導入・誘導案を作る</button>
         <button class="secondary quick" data-say="了解しました。" type="button">了解</button>
         <button class="secondary quick" data-say="少し待ってください。" type="button">少し待って</button>
         <button class="secondary quick" data-say="もう一度お願いします。" type="button">聞き返し</button>
@@ -99,7 +99,7 @@
     </div>
 
     <div class="card">
-      <label>返答候補（タップでElevenLabs再生）</label>
+      <label>導入・誘導候補（タップでElevenLabs再生・詳細はAACで直接回答）</label>
       <div id="candidates" class="candidates">
         <div class="status">まだ候補はありません</div>
       </div>
@@ -115,7 +115,7 @@
           </div>
           <div>
             <label for="geminiModel">Gemini モデル</label>
-            <input id="geminiModel" type="text" value="gemini-3.5-flash-lite" />
+            <input id="geminiModel" type="text" value="gemini-2.5-flash" />
           </div>
         </div>
         <div class="grid-2">
@@ -128,13 +128,33 @@
             <input id="voiceId" type="text" placeholder="自分の声のID" />
           </div>
         </div>
-        <div>
-          <label for="tone">返答スタイル</label>
-          <select id="tone">
-            <option value="丁寧で短い日本語">丁寧で短い日本語</option>
-            <option value="自然で簡潔な日本語">自然で簡潔な日本語</option>
-            <option value="確認・聞き返し多めの丁寧語">確認・聞き返し多めの丁寧語</option>
-          </select>
+        <div class="grid-2">
+          <div>
+            <label for="tone">返答スタイル</label>
+            <select id="tone">
+              <option value="丁寧で短い日本語">丁寧で短い日本語</option>
+              <option value="自然で簡潔な日本語">自然で簡潔な日本語</option>
+              <option value="確認・聞き返し多めの丁寧語">確認・聞き返し多めの丁寧語</option>
+            </select>
+          </div>
+          <div>
+            <label for="handoffMode">候補の役割（導入・誘導制限）</label>
+            <select id="handoffMode">
+              <option value="intro_only" selected>導入のみ（AACへバトンタッチ）</option>
+              <option value="lead_question">誘導・確認返し（相手に話を促す）</option>
+              <option value="intro_and_lead">導入＋誘導のミックス</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label for="selfContext">自分の背景メモ（短く・機微情報は避ける）</label>
+            <textarea id="selfContext" rows="2" placeholder="例: 詳細はAACで直接話す。結論は自分で決める。"></textarea>
+          </div>
+          <div>
+            <label for="partnerContext">相手の背景メモ（短く）</label>
+            <textarea id="partnerContext" rows="2" placeholder="例: 支援者／家族／初対面の窓口など"></textarea>
+          </div>
         </div>
         <div class="row">
           <button id="saveSettingsBtn" type="button">設定を保存</button>
@@ -146,7 +166,6 @@
 
   <script>
     const STORAGE_KEY = "aac_local_config_v1";
-    const DEFAULT_MODEL = "gemini-3.5-flash-lite";
     const els = {
       listenBtn: document.getElementById("listenBtn"),
       stopAudioBtn: document.getElementById("stopAudioBtn"),
@@ -162,6 +181,9 @@
       elevenKey: document.getElementById("elevenKey"),
       voiceId: document.getElementById("voiceId"),
       tone: document.getElementById("tone"),
+      handoffMode: document.getElementById("handoffMode"),
+      selfContext: document.getElementById("selfContext"),
+      partnerContext: document.getElementById("partnerContext"),
     };
 
     let currentAudio = null;
@@ -179,20 +201,26 @@
         if (!raw) return;
         const cfg = JSON.parse(raw);
         els.geminiKey.value = cfg.geminiKey || "";
-        els.geminiModel.value = cfg.geminiModel || DEFAULT_MODEL;
+        els.geminiModel.value = cfg.geminiModel || "gemini-2.5-flash";
         els.elevenKey.value = cfg.elevenKey || "";
         els.voiceId.value = cfg.voiceId || "";
         els.tone.value = cfg.tone || "丁寧で短い日本語";
+        els.handoffMode.value = cfg.handoffMode || "intro_only";
+        els.selfContext.value = cfg.selfContext || "";
+        els.partnerContext.value = cfg.partnerContext || "";
       } catch (_) {}
     }
 
     function saveConfig() {
       const cfg = {
         geminiKey: els.geminiKey.value.trim(),
-        geminiModel: els.geminiModel.value.trim() || DEFAULT_MODEL,
+        geminiModel: els.geminiModel.value.trim() || "gemini-2.5-flash",
         elevenKey: els.elevenKey.value.trim(),
         voiceId: els.voiceId.value.trim(),
         tone: els.tone.value,
+        handoffMode: els.handoffMode.value,
+        selfContext: els.selfContext.value.trim(),
+        partnerContext: els.partnerContext.value.trim(),
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
       setStatus("設定を保存しました");
@@ -201,10 +229,11 @@
     function clearConfig() {
       localStorage.removeItem(STORAGE_KEY);
       els.geminiKey.value = "";
-      els.geminiModel.value = DEFAULT_MODEL;
       els.elevenKey.value = "";
       els.voiceId.value = "";
-      setStatus("保存済みキーを削除しました");
+      els.selfContext.value = "";
+      els.partnerContext.value = "";
+      setStatus("保存済みキーとメモを削除しました");
     }
 
     function stopAudio() {
@@ -272,20 +301,37 @@
       recognition.start();
     }
 
+    function buildHandoffInstruction(mode) {
+      if (mode === "lead_question") {
+        return "相手の発言を受け止め、論点整理や確認を促す短い誘導・質問返しのみを作ってください。結論や回答は書かないでください。";
+      }
+      if (mode === "intro_and_lead") {
+        return "背景を踏まえた短い導入（AACで自分が直接答える前置き）と、相手に要点を促す誘導を混ぜて3案作ってください。結論や詳細は書かないでください。";
+      }
+      return "詳細はAAC利用者が自分で直接回答するため、前提共有とバトンタッチを行う「短い導入」のみを作ってください。質問への回答・推測・結論は絶対に含めないでください。";
+    }
+
     async function generateReplies() {
       const text = els.heardText.value.trim();
       const apiKey = els.geminiKey.value.trim();
-      const model = els.geminiModel.value.trim() || DEFAULT_MODEL;
+      const model = els.geminiModel.value.trim() || "gemini-2.5-flash";
       if (!text) return setStatus("相手の発言を入力してください");
       if (!apiKey) return setStatus("設定からGemini APIキーを入力してください");
 
-      setStatus("返答候補を生成中…");
+      setStatus("導入・誘導候補を生成中…");
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const modeRule = buildHandoffInstruction(els.handoffMode.value);
+      const selfCtx = els.selfContext.value.trim() || "指定なし";
+      const partnerCtx = els.partnerContext.value.trim() || "指定なし";
+
       const prompt = [
-        `あなたはAAC利用者の返答作成補助です。スタイル: ${els.tone.value}。`,
-        "相手の発言に対して、そのまま読み上げて返せる短い返答候補を3つ作ってください。",
-        "必ずJSON配列のみで返してください（例: [\"案1\",\"案2\",\"案3\"]）。各要素は35文字以内。",
-        `相手の発言: ${text}`
+        "あなたはAAC利用者の会話導入・誘導メーカーです。",
+        `スタイル: ${els.tone.value}。`,
+        `役割制限: ${modeRule}`,
+        "必ずJSON配列のみで返してください（例: [\"案1\",\"案2\",\"案3\"]）。各要素は32文字以内。",
+        `[自分の背景]: ${selfCtx}`,
+        `[相手の背景]: ${partnerCtx}`,
+        `[相手の発言]: ${text}`
       ].join("\n");
 
       try {
@@ -309,7 +355,10 @@
         const data = await res.json();
         const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
         const list = JSON.parse(raw);
-        renderCandidates(Array.isArray(list) ? list.slice(0, 3) : []);
+        const cleaned = Array.isArray(list)
+          ? list.slice(0, 3).map((s) => String(s).trim().slice(0, 45)).filter(Boolean)
+          : [];
+        renderCandidates(cleaned);
         setStatus("候補を選択して再生してください");
       } catch (err) {
         setStatus("Gemini生成エラー: " + err.message);
@@ -358,15 +407,7 @@
             model_id: "eleven_multilingual_v2"
           })
         });
-        if (!res.ok) {
-          const errBody = await res.text();
-          let detail = errBody;
-          try {
-            const errJson = JSON.parse(errBody);
-            detail = errJson.detail?.message || errJson.message || errBody;
-          } catch (_) {}
-          throw new Error(`HTTP ${res.status}: ${detail}`);
-        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
         const audioUrl = URL.createObjectURL(blob);
         currentAudio = new Audio(audioUrl);
