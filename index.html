@@ -54,6 +54,18 @@
       padding: 10px 12px;
       font-size: 15px;
     }
+    input[type="range"] {
+      padding: 6px 0;
+      background: transparent;
+      border: none;
+      accent-color: var(--accent);
+    }
+    .range-row {
+      display: grid;
+      grid-template-columns: 1fr 96px;
+      gap: 10px;
+      align-items: center;
+    }
     .candidates { display: grid; gap: 10px; }
     .candidate-btn {
       text-align: left;
@@ -72,6 +84,7 @@
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     @media (max-width: 600px) { .grid-2 { grid-template-columns: 1fr; } }
     label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+    .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
   </style>
 </head>
 <body>
@@ -146,6 +159,14 @@
             </select>
           </div>
         </div>
+        <div>
+          <label for="silenceRange">無音で自動停止する秒数（0〜15秒・0は手動停止のみ）</label>
+          <div class="range-row">
+            <input id="silenceRange" type="range" min="0" max="15" step="0.5" value="4" />
+            <input id="silenceSec" type="number" min="0" max="15" step="0.5" value="4" />
+          </div>
+          <div class="hint">変更は即座に反映され、「設定を保存」で次回以降も保持されます。</div>
+        </div>
         <div class="grid-2">
           <div>
             <label for="selfContext">自分の背景メモ（短く・機微情報は避ける）</label>
@@ -165,7 +186,7 @@
   </div>
 
   <script>
-    const STORAGE_KEY = "aac_local_config_v1";
+    const STORAGE_KEY = "aac_local_config_v2";
     const els = {
       listenBtn: document.getElementById("listenBtn"),
       stopAudioBtn: document.getElementById("stopAudioBtn"),
@@ -182,6 +203,8 @@
       voiceId: document.getElementById("voiceId"),
       tone: document.getElementById("tone"),
       handoffMode: document.getElementById("handoffMode"),
+      silenceRange: document.getElementById("silenceRange"),
+      silenceSec: document.getElementById("silenceSec"),
       selfContext: document.getElementById("selfContext"),
       partnerContext: document.getElementById("partnerContext"),
     };
@@ -190,14 +213,49 @@
     let isLockedByPlayback = false;
     let recognition = null;
     let isListening = false;
+    let silenceTimer = null;
+    let finalTranscript = "";
+    let manualStopRequested = false;
 
     function setStatus(msg) {
       els.statusText.textContent = msg;
     }
 
+    function clampSilenceSec(val) {
+      const num = Number(val);
+      if (Number.isNaN(num)) return 4;
+      return Math.min(15, Math.max(0, Math.round(num * 2) / 2));
+    }
+
+    function getSilenceSec() {
+      return clampSilenceSec(els.silenceSec.value);
+    }
+
+    function syncSilenceInputs(val, persist = false) {
+      const sec = clampSilenceSec(val);
+      els.silenceRange.value = String(sec);
+      els.silenceSec.value = String(sec);
+      if (isListening) {
+        resetSilenceTimer();
+        updateListeningStatus();
+      }
+      if (persist) {
+        saveConfig(true);
+      }
+    }
+
+    function updateListeningStatus() {
+      const sec = getSilenceSec();
+      if (sec <= 0) {
+        setStatus("相手の声を聞いています…（手動停止のみ）");
+      } else {
+        setStatus(`相手の声を聞いています…（無音${sec}秒で自動停止）`);
+      }
+    }
+
     function loadConfig() {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("aac_local_config_v1");
         if (!raw) return;
         const cfg = JSON.parse(raw);
         els.geminiKey.value = cfg.geminiKey || "";
@@ -208,10 +266,12 @@
         els.handoffMode.value = cfg.handoffMode || "intro_only";
         els.selfContext.value = cfg.selfContext || "";
         els.partnerContext.value = cfg.partnerContext || "";
+        syncSilenceInputs(cfg.silenceSec ?? 4, false);
       } catch (_) {}
     }
 
-    function saveConfig() {
+    function saveConfig(silent = false) {
+      const sec = getSilenceSec();
       const cfg = {
         geminiKey: els.geminiKey.value.trim(),
         geminiModel: els.geminiModel.value.trim() || "gemini-2.5-flash",
@@ -219,20 +279,25 @@
         voiceId: els.voiceId.value.trim(),
         tone: els.tone.value,
         handoffMode: els.handoffMode.value,
+        silenceSec: sec,
         selfContext: els.selfContext.value.trim(),
         partnerContext: els.partnerContext.value.trim(),
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
-      setStatus("設定を保存しました");
+      if (!silent) {
+        setStatus(`設定を保存しました（無音停止: ${sec === 0 ? "手動のみ" : sec + "秒"}）`);
+      }
     }
 
     function clearConfig() {
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem("aac_local_config_v1");
       els.geminiKey.value = "";
       els.elevenKey.value = "";
       els.voiceId.value = "";
       els.selfContext.value = "";
       els.partnerContext.value = "";
+      syncSilenceInputs(4, false);
       setStatus("保存済みキーとメモを削除しました");
     }
 
@@ -247,20 +312,44 @@
       setStatus("停止しました");
     }
 
-    function stopRecognition() {
+    function clearSilenceTimer() {
+      if (silenceTimer) {
+        clearTimeout(silenceTimer);
+        silenceTimer = null;
+      }
+    }
+
+    function resetSilenceTimer() {
+      clearSilenceTimer();
+      const sec = getSilenceSec();
+      if (!isListening || sec <= 0) return;
+      silenceTimer = setTimeout(() => {
+        if (isListening) {
+          stopRecognition(true, "無音タイムアウトで停止");
+        }
+      }, sec * 1000);
+    }
+
+    function stopRecognition(shouldGenerate = false, statusMessage = "聞き取り停止") {
+      clearSilenceTimer();
+      manualStopRequested = true;
       isListening = false;
       els.listenBtn.classList.remove("listening");
       els.listenBtn.textContent = "聞く（開始）";
       if (recognition) {
         try { recognition.stop(); } catch (_) {}
       }
+      if (shouldGenerate && els.heardText.value.trim()) {
+        generateReplies();
+      } else {
+        setStatus(statusMessage);
+      }
     }
 
     function toggleRecognition() {
       if (isLockedByPlayback) return;
       if (isListening) {
-        stopRecognition();
-        setStatus("聞き取り停止");
+        stopRecognition(true, "聞き取り停止");
         return;
       }
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -268,36 +357,64 @@
         setStatus("このブラウザは音声認識非対応です（手入力可）");
         return;
       }
+      finalTranscript = "";
+      manualStopRequested = false;
+      els.heardText.value = "";
+
       recognition = new SR();
       recognition.lang = "ja-JP";
       recognition.interimResults = true;
-      recognition.continuous = false;
+      recognition.continuous = true;
 
       recognition.onstart = () => {
         isListening = true;
         els.listenBtn.classList.add("listening");
         els.listenBtn.textContent = "聞く（停止）";
-        setStatus("相手の声を聞いています…");
+        updateListeningStatus();
+        resetSilenceTimer();
       };
+
       recognition.onresult = (event) => {
-        let text = "";
+        let interim = "";
+        let finalized = "";
         for (let i = 0; i < event.results.length; i++) {
-          text += event.results[i][0].transcript;
+          const piece = event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            finalized += piece;
+          } else {
+            interim += piece;
+          }
         }
-        els.heardText.value = text;
+        finalTranscript = finalized;
+        els.heardText.value = (finalTranscript + interim).trim();
+        resetSilenceTimer();
       };
+
       recognition.onerror = (e) => {
         setStatus("認識エラー: " + e.error);
-        stopRecognition();
+        stopRecognition(false);
       };
+
       recognition.onend = () => {
-        stopRecognition();
-        if (els.heardText.value.trim()) {
+        if (isListening && !manualStopRequested) {
+          // Safari/iOS側の都合で途中終了した場合は、同じセッションとして再開を試みる
+          try {
+            recognition.start();
+            return;
+          } catch (_) {}
+        }
+        const hadText = Boolean(els.heardText.value.trim());
+        clearSilenceTimer();
+        isListening = false;
+        els.listenBtn.classList.remove("listening");
+        els.listenBtn.textContent = "聞く（開始）";
+        if (hadText) {
           generateReplies();
         } else {
           setStatus("待機中");
         }
       };
+
       recognition.start();
     }
 
@@ -387,7 +504,7 @@
       if (!apiKey || !voiceId) {
         return setStatus("設定からElevenLabs APIキーとVoice IDを入力してください");
       }
-      stopRecognition();
+      stopRecognition(false, "再生準備中…");
       stopAudio();
 
       isLockedByPlayback = true;
@@ -427,8 +544,11 @@
     els.stopAudioBtn.addEventListener("click", stopAudio);
     els.generateBtn.addEventListener("click", generateReplies);
     els.regenBtn.addEventListener("click", generateReplies);
-    els.saveSettingsBtn.addEventListener("click", saveConfig);
+    els.saveSettingsBtn.addEventListener("click", () => saveConfig(false));
     els.clearSettingsBtn.addEventListener("click", clearConfig);
+    els.silenceRange.addEventListener("input", (e) => syncSilenceInputs(e.target.value, false));
+    els.silenceRange.addEventListener("change", (e) => syncSilenceInputs(e.target.value, true));
+    els.silenceSec.addEventListener("change", (e) => syncSilenceInputs(e.target.value, true));
     document.querySelectorAll(".quick").forEach((btn) => {
       btn.addEventListener("click", () => speakWithElevenLabs(btn.dataset.say));
     });
